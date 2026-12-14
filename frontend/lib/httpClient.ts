@@ -1,4 +1,5 @@
 import axios, { AxiosError } from 'axios';
+import { clearStoredSession, getValidStoredToken } from '@/lib/authSession';
 
 export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080')
   .trim()
@@ -25,11 +26,9 @@ export const httpClient = axios.create({
 
 httpClient.interceptors.request.use(
   (config) => {
-    if (typeof window !== 'undefined') {
-      const token = localStorage.getItem('proscore_token');
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
-      }
+    const token = getValidStoredToken();
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
     }
     // Let browser generate multipart boundary automatically for FormData
     if (config.data instanceof FormData && config.headers) {
@@ -99,6 +98,17 @@ httpClient.interceptors.response.use(
     }
 
     const { status, data } = error.response;
+    const reqHeaders = error.config?.headers;
+    const hasAuthHeader = Boolean(
+      reqHeaders &&
+        (typeof reqHeaders.get === 'function'
+          ? reqHeaders.get('Authorization')
+          : (reqHeaders as Record<string, unknown>).Authorization)
+    );
+    if (status === 401 && hasAuthHeader) {
+      clearStoredSession(true);
+    }
+
     const parsed = await extractErrorPayload(data);
     const message =
       parsed.message || STATUS_FALLBACK_MESSAGES[status] || `Request failed (${status}).`;

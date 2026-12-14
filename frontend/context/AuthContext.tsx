@@ -2,7 +2,14 @@
 
 import React, { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
-import { api } from '@/lib/api';
+import { api, ApiHttpError } from '@/lib/api';
+import {
+  AUTH_EXPIRED_EVENT,
+  AUTH_TOKEN_KEY,
+  AUTH_USER_KEY,
+  clearStoredSession,
+  getValidStoredToken,
+} from '@/lib/authSession';
 import {
   ChangePasswordRequest,
   LoginRequest,
@@ -52,29 +59,60 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     getDashboardPathForRole(role || user?.role);
 
   useEffect(() => {
-    const initAuth = async () => {
-      const token = localStorage.getItem('proscore_token');
-      if (token) {
-        try {
-          const currentUser = await api.getCurrentUser();
-          setUser(currentUser);
-          localStorage.setItem('proscore_user', JSON.stringify(currentUser));
-        } catch (err) {
-          console.error('Session expired or invalid:', err);
-          localStorage.removeItem('proscore_token');
-          localStorage.removeItem('proscore_user');
-          setUser(null);
-        }
-      }
+    let mounted = true;
+
+    const handleSessionExpired = () => {
+      if (!mounted) return;
+      setUser(null);
       setLoading(false);
     };
 
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleSessionExpired);
+
+    const initAuth = async () => {
+      const token = getValidStoredToken();
+      if (token) {
+        try {
+          const currentUser = await api.getCurrentUser();
+          if (mounted) {
+            setUser(currentUser);
+            localStorage.setItem(AUTH_USER_KEY, JSON.stringify(currentUser));
+          }
+        } catch (err) {
+          clearStoredSession(false);
+          if (mounted) {
+            setUser(null);
+          }
+          // Only warn for unexpected server/network failures; 401/403 expired sessions clear silently.
+          const isAuthRejection =
+            err instanceof ApiHttpError && (err.status === 401 || err.status === 403);
+          if (!isAuthRejection) {
+            console.warn(
+              'Unable to restore session on startup:',
+              err instanceof Error ? err.message : err
+            );
+          }
+        }
+      } else if (mounted) {
+        setUser(null);
+      }
+
+      if (mounted) {
+        setLoading(false);
+      }
+    };
+
     initAuth();
+
+    return () => {
+      mounted = false;
+      window.removeEventListener(AUTH_EXPIRED_EVENT, handleSessionExpired);
+    };
   }, []);
 
   const login = async (credentials: LoginRequest) => {
     const res = await api.login(credentials);
-    localStorage.setItem('proscore_token', res.token);
+    localStorage.setItem(AUTH_TOKEN_KEY, res.token);
     const userInfo: UserResponse = {
       id: res.id,
       fullName: res.fullName,
@@ -83,7 +121,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       approvalStatus: res.approvalStatus,
       createdAt: new Date().toISOString(),
     };
-    localStorage.setItem('proscore_user', JSON.stringify(userInfo));
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(userInfo));
     setUser(userInfo);
     router.push(getDashboardPath(res.role));
   };
@@ -102,14 +140,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     try {
-      if (localStorage.getItem('proscore_token')) {
+      if (getValidStoredToken()) {
         await api.logout();
       }
     } catch {
       // Proceed with client logout even if token/session already expired
     } finally {
-      localStorage.removeItem('proscore_token');
-      localStorage.removeItem('proscore_user');
+      clearStoredSession(false);
       setUser(null);
       router.push('/login');
     }
@@ -118,7 +155,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const updateProfile = async (data: UpdateProfileRequest) => {
     const updated = await api.updateProfile(data);
     setUser(updated);
-    localStorage.setItem('proscore_user', JSON.stringify(updated));
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updated));
   };
 
   const changePassword = async (data: ChangePasswordRequest) => {

@@ -1,4 +1,8 @@
 import {
+  clearStoredSession,
+  getValidStoredToken,
+} from '@/lib/authSession';
+import {
   AccountApprovalStatus,
   AdminCreateRequest,
   AdminPendingUserResponse,
@@ -87,10 +91,19 @@ const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'
   .trim()
   .replace(/\/+$/, '');
 
+export class ApiHttpError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
 class ApiService {
   private getAuthHeader(): Record<string, string> {
-    if (typeof window === 'undefined') return {};
-    const token = localStorage.getItem('proscore_token');
+    const token = getValidStoredToken();
     return token ? { Authorization: `Bearer ${token}` } : {};
   }
 
@@ -101,9 +114,10 @@ class ApiService {
     const { skipAuth = false, ...fetchOptions } = options;
     const url = `${API_BASE_URL}${endpoint}`;
     const isFormData = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
+    const authHeader = skipAuth ? {} : this.getAuthHeader();
     const headers: Record<string, string> = {
       ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(skipAuth ? {} : this.getAuthHeader()),
+      ...authHeader,
       ...((fetchOptions.headers as Record<string, string>) || {}),
     };
 
@@ -135,7 +149,15 @@ class ApiService {
       } catch {
         errorMessage = response.statusText;
       }
-      throw new Error(errorMessage || `Request failed with status ${response.status}`);
+
+      if (response.status === 401 && !skipAuth && Boolean(authHeader.Authorization)) {
+        clearStoredSession(true);
+      }
+
+      throw new ApiHttpError(
+        errorMessage || `Request failed with status ${response.status}`,
+        response.status
+      );
     }
 
     const contentType = response.headers.get('content-type');
@@ -273,12 +295,16 @@ class ApiService {
   }
 
   async fetchPendingUserPhotoBlobUrl(userId: number): Promise<string | null> {
+    const authHeader = this.getAuthHeader();
     const response = await fetch(`${API_BASE_URL}/api/admin/users/${userId}/photo`, {
       method: 'GET',
       headers: {
-        ...this.getAuthHeader(),
+        ...authHeader,
       },
     });
+    if (response.status === 401 && Boolean(authHeader.Authorization)) {
+      clearStoredSession(true);
+    }
     if (!response.ok) {
       return null;
     }
@@ -814,7 +840,7 @@ class ApiService {
   }
 
   async getBlogById(id: number): Promise<BlogResponse> {
-    if (typeof window !== 'undefined' && localStorage.getItem('proscore_token')) {
+    if (typeof window !== 'undefined' && getValidStoredToken()) {
       return this.request<BlogResponse>(`/api/blogs/${id}`, { method: 'GET' });
     }
     return this.getPublishedBlogById(id);
