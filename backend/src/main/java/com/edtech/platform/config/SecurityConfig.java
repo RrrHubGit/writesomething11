@@ -100,6 +100,9 @@ public class SecurityConfig {
                 // Allow internal error dispatches
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
 
+                // Public root and health probes
+                .requestMatchers(HttpMethod.GET, "/", "/health").permitAll()
+
                 // Browser preflight requests
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 
