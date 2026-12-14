@@ -1,0 +1,6 @@
+target/
+uploads/
+.git/
+startup-error.txt
+*.log
+.env*
